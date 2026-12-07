@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,7 +11,12 @@ from rfsoc.experiments.base import (
     normalized_result,
 )
 from rfsoc.experiments.cpmg import _fit_decay, _fit_ramsey, ramsey_spectrum
-from rfsoc.experiments.io import fitted_curve, plot_result, save_result
+from rfsoc.experiments.io import (
+    fitted_curve,
+    plot_cwodmr_waterfall,
+    plot_result,
+    save_result,
+)
 from rfsoc.experiments.odmr import _fit_resonance, lockin_result
 from rfsoc.experiments.rabi import _fit_rabi
 from rfsoc.experiments.readout_window import _fit_window
@@ -423,3 +430,71 @@ def test_save_result_writes_configuration_in_the_csv_header(tmp_path, monkeypatc
         "Contrast",
     ]
     np.testing.assert_allclose(table["Contrast"], [0.1, 0.2])
+
+
+def test_save_result_persists_scan_history_in_npz(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "rfsoc.experiments.io._next_stem",
+        lambda kind: str(tmp_path / f"002_{kind}"),
+    )
+    history = np.array([[0.01, 0.04, 0.02], [0.02, 0.05, 0.01]], dtype=float)
+    result = ExperimentResult(
+        kind="CW_ODMR",
+        x_name="Frequency",
+        x_unit="Hz",
+        x=np.array([2.8e9, 2.87e9, 2.95e9]),
+        signal_counts=np.array([1.0, 2.0, 3.0]),
+        reference_counts=np.array([4.0, 5.0, 6.0]),
+        signal_rate_cps=np.array([10.0, 20.0, 30.0]),
+        reference_rate_cps=np.array([40.0, 50.0, 60.0]),
+        contrast=np.mean(history, axis=0),
+        scan_history=history,
+    )
+    save_result(result)
+    loaded = np.load(tmp_path / "002_CW_ODMR.npz", allow_pickle=False)
+    assert "scan_history" in loaded.files
+    np.testing.assert_allclose(loaded["scan_history"], history)
+    metadata = json.loads(str(loaded["metadata_json"]))
+    assert metadata["has_scan_history"] is True
+
+
+def test_plot_cwodmr_waterfall_draws_average_and_heatmap(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+
+    plt.switch_backend("Agg")
+    closed = []
+    monkeypatch.setattr(
+        "rfsoc.experiments.io._next_stem",
+        lambda kind: str(tmp_path / f"003_{kind}"),
+    )
+    monkeypatch.setattr("rfsoc.experiments.io.plt.close", lambda fig: closed.append(fig))
+    history = 0.02 + 0.01 * np.random.default_rng(0).random((8, 16))
+    result = ExperimentResult(
+        kind="CW_ODMR",
+        x_name="Frequency",
+        x_unit="Hz",
+        x=np.linspace(2.8e9, 2.95e9, 16),
+        signal_counts=np.ones(16),
+        reference_counts=np.ones(16),
+        signal_rate_cps=np.ones(16),
+        reference_rate_cps=np.ones(16),
+        contrast=np.mean(history, axis=0),
+        scan_history=history,
+    )
+    plot_cwodmr_waterfall(result, save=True, show=False)
+
+    assert (tmp_path / "003_CW_ODMR.pdf").exists()
+    assert (tmp_path / "003_CW_ODMR.npz").exists()
+    fig = closed[0]
+    assert fig.axes[0].get_ylabel() == "Contrast (%)"
+    assert fig.axes[1].get_ylabel() == "Scan #"
+    assert fig.axes[1].get_xlabel() == "Frequency (GHz)"
+    plt.close(fig)
+
+
+def test_plot_cwodmr_waterfall_requires_scan_history():
+    result = sweep_result(
+        "CW_ODMR", np.array([1e9, 3e9]), np.array([0.04, 0.02]), x_unit="Hz"
+    )
+    with pytest.raises(ValueError, match="scan_history"):
+        plot_cwodmr_waterfall(result, save=False, show=False)

@@ -32,7 +32,12 @@ from rfsoc.experiments import (
     window_result,
 )
 from rfsoc.experiments.base import CountingResult, _array
-from rfsoc.experiments.io import live_curve, live_scalar, plot_result, save_result
+from rfsoc.experiments.io import (
+    live_cwodmr_waterfall,
+    live_scalar,
+    plot_cwodmr_waterfall,
+    plot_result,
+)
 from rfsoc.experiments.odmr import _cw_contrast
 from rfsoc.process_lock import RFSoCBusyError
 
@@ -68,7 +73,12 @@ def live_pl(session, cfg):
 
 
 def live_cwodmr(session, cfg):
-    """Average CW ODMR passes into a live spectrum until the window is closed."""
+    """Live CW ODMR: average contrast spectrum over a per-scan heatmap.
+
+    Each ``LockinODMR.acquire()`` is one scan row.  The window updates until it
+    is closed or Ctrl+C is hit; then the averaged spectrum, scan history and
+    waterfall PDF are saved like a normal ``report()`` result.
+    """
     program = session.qd.LockinODMR(cfg)
     x_mhz = np.linspace(
         cfg.mw_start_fMHz, cfg.mw_end_fMHz, int(cfg.nsweep_points)
@@ -81,17 +91,28 @@ def live_cwodmr(session, cfg):
                 data = program.acquire(progress=False)
         except RFSoCBusyError:
             return None
-        totals["signal"] = totals["signal"] + _array(data, "signal")
-        totals["reference"] = totals["reference"] + _array(data, "reference")
-        return _cw_contrast(totals["reference"], totals["signal"]) * 100
+        signal = _array(data, "signal")
+        reference = _array(data, "reference")
+        totals["signal"] = totals["signal"] + signal
+        totals["reference"] = totals["reference"] + reference
+        return _cw_contrast(reference, signal)
 
-    live_curve(
+    _x_hz, _mean, history, passes = live_cwodmr_waterfall(
         one_pass,
-        x_mhz,
-        xlabel="Frequency (MHz)",
-        ylabel="Contrast (%)",
+        x_mhz * 1e6,
         title="CW ODMR",
     )
+    if passes == 0:
+        return None
+    data = {
+        "signal": totals["signal"] / passes,
+        "reference": totals["reference"] / passes,
+        "frequencies": x_mhz,
+    }
+    result = lockin_result(cfg, data)
+    result.scan_history = history
+    plot_cwodmr_waterfall(result, save=True, show=False)
+    return result
 
 
 def hold_laser(session, cfg):
@@ -121,7 +142,11 @@ def report(result):
             f"= {result.rate_cps:.0f} cps ({result.rate_cps / 1e6:.4f} Mcps)"
         )
         return result
-    plot_result(result)
+    if "pdf" not in result.saved_files:
+        if result.kind == "CW_ODMR" and result.scan_history is not None:
+            plot_cwodmr_waterfall(result)
+        else:
+            plot_result(result)
     if result.fit:
         print("Fit:")
         for key, value in result.fit.items():
@@ -179,7 +204,8 @@ def main():
     # cfg.relax_delay_tns = 50
     # result = acquire_counts(session, "DarkCounts", "Dark_Counts", cfg)
 
-    # 3. CW ODMR.  Uncomment live_cwodmr, and set reps to 900, to average passes.
+    # 3. CW ODMR.  One-shot acquire, or live_cwodmr for a growing contrast
+    # waterfall (average spectrum over Scan # × frequency) until the window closes.
     # cfg = copy(default_config)
     # cfg.readout_integration_tus = 213
     # cfg.relax_delay_tus = 1
@@ -195,8 +221,8 @@ def main():
     # with session.acquisition():
     #     data = qd.LockinODMR(cfg).acquire(progress=True)
     # result = lockin_result(cfg, data)
-    # Instead of the acquire above: cfg.reps = 900, then average passes.
-    # live_cwodmr(session, cfg)
+    # Instead of the acquire above: cfg.reps = 900, then live waterfall of passes.
+    # result = live_cwodmr(session, cfg)
 
     # 4. Pulsed ODMR
     # cfg = copy(default_config)

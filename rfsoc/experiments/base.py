@@ -25,6 +25,8 @@ class ExperimentResult:
     executed: dict[str, Any] = field(default_factory=dict)
     fit: dict[str, float] | None = None
     saved_files: dict[str, str] = field(default_factory=dict)
+    # Per-pass contrast (fraction), shape (n_scans, n_freq); CW ODMR live waterfall.
+    scan_history: np.ndarray | None = None
 
 
 @dataclass
